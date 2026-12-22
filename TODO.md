@@ -102,7 +102,11 @@ Deferred work, kept here so it is not lost. The plan with milestones is
 - [x] Traversals skip links of other types by a per-link type number (3-hop walk 50 ms → 6 ms).
 - [ ] An option for `neighbors` to leave out links: IC1 still spends ~19 ms building ~13 000
       link entries it does not need (64 ms over REST).
-- [ ] Find the ~10 ms p99 stall on inserts (SQLite checkpoint?); Neo4j's p99 is 3–5 ms.
+- [ ] Find the ~10 ms p99 stall on inserts (SQLite checkpoint?); Neo4j's p99 is 3–5 ms. A lead:
+      that run was in-process, and only the server's registry turns SQLite's automatic
+      checkpoints off (`background_checkpoints`), so the bench still checkpoints inside a commit
+      every 1 000 log pages. Rerun over REST, or call `background_checkpoints` in the bench;
+      FTS5 merges are the next suspect.
 - [ ] IS3 over REST: one `get` per 100 links; a way to read link properties with the links.
 - [ ] Run the driver on SF1.
 - [x] HotpotQA runner with citation grading (`mygraph-agentbench hotpot`); a 5-question run.
@@ -190,6 +194,87 @@ docs/05-architecture.md §6 meant the lock to cover only the in-memory apply.
 - [ ] Per-key rate limits or quotas.
 - [ ] A concurrency test in the suite, and a mixed read/write benchmark in
       docs/11-benchmarks.md, including a large graph where long reads delay writers.
+
+## Reliability (code review, 2026-12-21)
+
+Found by reading the code: nothing here was run or measured, so confirm each before fixing it.
+
+- [ ] Stop on SIGTERM as on Ctrl+C: the server waits for SIGINT only (`run` in
+      `mygraph-server/src/lib.rs`). In the image it is process 1 with no SIGTERM handler, so
+      `docker stop` should wait out `stop_grace_period` (30 s) and then kill it, without the last
+      maintenance run and semantic save; under systemd SIGTERM ends it at once. Check on the
+      deployed instance first: time a `docker stop` and look for exit code 137.
+- [ ] Reload a graph from SQLite after a panic in a write. A batch changes the in-memory state
+      before the SQLite commit (`put` and `finish` in `engine.rs`), and a poisoned lock is used
+      anyway (`PoisonError::into_inner`), so a panic leaves changes in memory that are not on
+      disk. docs/05-architecture.md §3 says the graph is marked dirty and rebuilt; nothing does.
+- [ ] Long holders of a graph's shared lock (adds to Concurrency above). On Linux the standard
+      `RwLock` holds new readers back once a writer waits, so one long read and one write stall
+      the graph. Today: snapshot, check and export hold it for their whole run (`admin.rs`); so
+      does a full-text repair (`commit_text_all`); and a search embeds up to 64 waiting documents
+      itself, or waits up to 5 s behind a background embedding run (`nearest` in
+      `mygraph-semantic`). Snapshot and check from a connection of their own, without the lock;
+      embed the query before taking the lock; limit inline embedding by time.
+- [ ] Keep the write-ahead log bounded. Automatic checkpoints are off and the background ones are
+      passive, which cannot restart the log while writes keep arriving, and there is no
+      `journal_size_limit`. Run a truncating checkpoint once the log passes a size.
+- [ ] Give semantic embedding its own task: `maintain` embeds for up to 5 s per graph whose index
+      is being built, before that graph's full-text commit, and runs the checkpoints after all
+      graphs, so one rebuild delays them for every graph.
+- [ ] Sync a blob's folder after the rename (`blobs.rs`): until then a power cut can leave a
+      committed evidence row whose blob file is missing.
+- [ ] Sync the vector index file before renaming it into place (`save` in `mygraph-semantic`): a
+      damaged file costs a full re-embedding.
+- [ ] `Registry::restore` removes the graph's text index folder but not `vectors/<graph>`, as
+      create and delete do.
+
+## Speed (same review)
+
+- [ ] Cache the write statements: `apply` and the `write_*` functions in `records.rs` call
+      `tx.execute(&upsert_sql(…))`, which builds and compiles the SQL again for every row. Use
+      `prepare_cached` and raise the statement cache above rusqlite's default of 16.
+- [ ] Snippets only for the hits returned: an evidence search reads the content and builds a
+      snippet for every fetched hit (5 × `limit`: 100 by default, up to 2 500) and returns
+      `limit` (`full_text` and `text_tier` in `search.rs`).
+- [ ] Embed a query once: a search in nodes and evidence embeds it twice (one `nearest` per
+      section), and `resolve` runs the model once per unmatched name, up to 100 in a row. Pass
+      the vector in, embed the names of a `resolve` as one batch, and keep a small cache of
+      recent queries.
+- [ ] Concurrent calls over stdio: `mcp_stdio` answers one message before reading the next, so a
+      client's parallel tool calls run in turn and a slow one holds up pings. Without `--graph`,
+      each forwarded call also asks `GET /v1/graphs` first (`only_graph`).
+- [ ] A release profile (LTO, one codegen unit) and another allocator (mimalloc): the workspace
+      has neither. Measure with `mygraph-bench`.
+- [ ] Full-text writer per graph: 128 MB and tantivy's default number of threads, where one
+      thread and a small buffer suit a commit a second (many threads for a rebuild only). At
+      10 000 pending documents `index` commits inside the write, under the graph's exclusive lock.
+- [ ] Prefix expansion runs whenever whole words do not fill `limit`, which is most selective
+      queries; a least prefix length or a cap on expanded terms would bound it ([RANK-6]).
+- [ ] A `synchronous` setting: it is fixed at FULL (`configure` in `mygraph-store-sqlite`), while
+      docs/03-storage-and-search.md calls it configurable. NORMAL takes the sync out of every
+      write, and with it most of the reader stall in Concurrency; a power cut (not a crash) can
+      then lose the last acknowledged writes. The derived indexes already rebuild when they are
+      ahead of the store.
+- [ ] Parallel load: rows are read and decoded on one thread (`load_into`), though
+      docs/05-architecture.md §7 says parallel. Matters for large graphs only (SF1: 123 s).
+
+## Storage format 3 (same review)
+
+What a write stores beyond the records themselves; a lead for "Where the graph file's bytes go"
+and "Faster large loads" above. All of it is normative, so it needs a format version and a
+migration.
+
+- [ ] Indexes no query uses: `node_type`, `link_src`, `link_dst`, `link_type`, `evidence_parent`,
+      `evidence_content_sha256`, `evidence_blob_sha256`, `citation_target`, `citation_evidence`.
+      The tables are read whole at load and everything else is answered from memory.
+- [ ] `fts_name` (trigrams) is written with every node and never read: fuzzy search uses the
+      in-memory name index.
+- [ ] The FTS5 tables repeat what tantivy holds, as its fallback; an option to leave them out
+      when the text index is on (the fallback is then a rebuild).
+- [ ] Each `create` entry of the change log holds a second copy of the record (`finish` in
+      `engine.rs`).
+- [ ] Measure first: by the schema a write of one link changes about 14 B-trees, of which the
+      link, the batch and the change log are needed.
 
 ## Observability
 
