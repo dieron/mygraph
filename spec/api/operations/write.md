@@ -35,15 +35,22 @@ as an item; reason code `write.too_many_items`.
 | EvidenceItem | `ref`, `id`, `key`, `kind`, `content`, `uri`, `blob` (`{sha256}` of an uploaded blob), `blob_base64` (≤ 10 MiB decoded; stored in the blob store), `parent` (evidence reference), `locator`, `title`, `mime`, `source_date`, `source_version`, `supersedes`, `captured_at`, `author`, `publisher`, `license`, `language`, `reliability`, `meta` |
 | NodeItem | `ref`, `id`, `key`, `type`, `name`, `aliases`, `labels`, `summary`, `props`, `create_new`, `cite` |
 | LinkItem | `ref`, `id`, `key`, `type`, `from`, `to`, `directed`, `multi`, `props`, `valid_from`, `valid_to`, `cite` |
-| CitationItem | `evidence`, `target` (`{"node": ref}` or `{"link": ref}`), `prop`, `role`, `confidence`, `quote`, `note` |
+| CitationItem | `evidence`, `target` (`{"node": ref}` or `{"link": ref}`, [OP-WRITE-11]), `prop`, `role`, `confidence`, `quote`, `note` |
 | UpdateItem | `target` (`{"node"\|"link"\|"evidence"\|"citation": ref}`), `if_version`, and the changes below; plus `cite` for node and link targets |
 
-`source_date`, `captured_at`, `valid_from`, `valid_to` use the value forms `{"$date": …}` /
-`{"$datetime": …}` ([VAL]).
+**[OP-WRITE-10]** `source_date`, `captured_at`, `valid_from`, `valid_to` use the value forms
+`{"$date": …}` / `{"$datetime": …}` ([VAL]), or the same text as a plain string: with a `T` it is a
+date-time, otherwise a date (`"2024-03-02"`, `"2024-03"`, `"2024-03-02T10:00:00Z"`). Any other
+string fails with `write.invalid_field`. Property values are not read this way: a plain string in
+`props` or `set` stays a string.
 
 **References** to existing objects are: an ID string, `{"key": "…"}`, a batch reference `"@name"`,
 and for nodes also `{"type": "…", "name": "…"}` (resolved by name matching,
 [WRITE-MATCH-NODE-1] step 4: zero matches → `ref.not_found`, several → `write.ambiguous_match`).
+
+**[OP-WRITE-11]** The `target` of a CitationItem or UpdateItem may also be an ID string or a batch
+reference alone (`"n_3kq"`, `"@ada"`), which already says its kind. A kind the item cannot target
+fails with `write.invalid_field`.
 
 **[OP-WRITE-2]** Item requirements on creation: EvidenceItem needs `kind` and one of `content`,
 `uri`, `blob`, `blob_base64`; NodeItem needs `type` and `name`; LinkItem needs `type`, `from`, `to`;
@@ -54,14 +61,19 @@ CitationItem needs `evidence` and `target`. A missing required field fails with
 
 | Target | Changes |
 |---|---|
-| node | `set` (map of properties; `null` removes), `unset` (list of keys), `rename` (new name; the old name becomes an alias unless `keep_old_name_as_alias: false`), `summary` (`null` removes), `add_aliases`, `remove_aliases` (matched by name key), `add_labels`, `remove_labels`, `set_key` |
-| link | `set`, `unset`, `valid_from`, `valid_to` (`null` removes), `set_key` |
+| node | `set` (map of properties; `null` removes; `props` means the same), `unset` (list of keys), `rename` (new name; the old name becomes an alias unless `keep_old_name_as_alias: false`), `summary` (`null` removes), `add_aliases`, `remove_aliases` (matched by name key), `add_labels`, `remove_labels`, `set_key` |
+| link | `set` (or `props`), `unset`, `valid_from`, `valid_to` (`null` removes), `set_key` |
 | evidence | any changeable field (`null` removes), `set_key` |
 | citation | `confidence`, `quote`, `note` (`null` removes) |
 
 **[OP-WRITE-3]** Updates are explicit: they overwrite regardless of `on_conflict`. If `if_version`
 is given and differs from the object's current version, the batch fails with
 `write.version_conflict` (the error carries the current version).
+
+**[OP-WRITE-12]** An UpdateItem with a non-null field that its target does not have (`changes`, or
+`name` for a node) fails with `write.invalid_field`; `details` has the `field` and the `allowed`
+ones. So does one with both `set` and `props`. An update never leaves out part of what it was asked
+without saying so.
 
 ## 2. Response
 

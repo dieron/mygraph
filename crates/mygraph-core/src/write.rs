@@ -159,18 +159,103 @@ fn json_object_field(
     }
 }
 
-/// A `date` or `datetime` value field.
+/// A `date` or `datetime` value field; a plain string is read as one ([OP-WRITE-10]).
 fn temporal(o: &Obj, name: &str) -> Result<Option<Value>, OpError> {
+    const EXPECTED: &str =
+        "a date like \"2024-03-02\" or a date-time with offset like \"2024-03-02T10:00:00Z\"";
     let Some(v) = get(o, name) else {
         return Ok(None);
     };
+    if let Json::String(s) = v {
+        return values::parse_temporal_text(s)
+            .map(Some)
+            .map_err(|_| invalid(name, EXPECTED));
+    }
     match values::parse(v).map_err(|r| field_err(r, name))? {
         Parsed::Value(v @ (Value::Date(_) | Value::DateTime(_))) => Ok(Some(v)),
-        _ => Err(invalid(
-            name,
-            "a {\"$date\": …} or {\"$datetime\": …} value",
-        )),
+        _ => Err(invalid(name, EXPECTED)),
     }
+}
+
+/// [OP-WRITE-12]: an update's fields must be ones its target has, so that nothing asked for is
+/// dropped without a word.
+fn check_update_fields(o: &Obj, kind: ObjectKind) -> Result<(), OpError> {
+    let fields: &[&str] = match kind {
+        ObjectKind::Node => &[
+            "set",
+            "props",
+            "unset",
+            "rename",
+            "keep_old_name_as_alias",
+            "summary",
+            "add_aliases",
+            "remove_aliases",
+            "add_labels",
+            "remove_labels",
+            "set_key",
+            "cite",
+        ],
+        ObjectKind::Link => &[
+            "set",
+            "props",
+            "unset",
+            "valid_from",
+            "valid_to",
+            "set_key",
+            "cite",
+        ],
+        ObjectKind::Evidence => &[
+            "title",
+            "mime",
+            "locator",
+            "source_date",
+            "source_version",
+            "supersedes",
+            "captured_at",
+            "author",
+            "publisher",
+            "license",
+            "language",
+            "reliability",
+            "meta",
+            "set_key",
+            // Refused by name with `evidence.immutable_field`.
+            "kind",
+            "content",
+            "uri",
+            "parent",
+            "blob",
+            "blob_base64",
+        ],
+        _ => &["confidence", "quote", "note"],
+    };
+    let unknown = o.iter().find(|(k, v)| {
+        !v.is_null()
+            && !matches!(k.as_str(), "target" | "if_version")
+            && !fields.contains(&k.as_str())
+    });
+    let Some((name, _)) = unknown else {
+        return Ok(());
+    };
+    let allowed: Vec<&str> = fields
+        .iter()
+        .copied()
+        .filter(|f| {
+            !matches!(
+                *f,
+                "props" | "kind" | "content" | "uri" | "parent" | "blob" | "blob_base64"
+            )
+        })
+        .collect();
+    Err(OpError::new(
+        "write.invalid_field",
+        format!(
+            "a {} update has no field {name:?}; put these directly in the update item: {}",
+            kind.name(),
+            allowed.join(", ")
+        ),
+    )
+    .details(json!({ "field": name, "allowed": allowed })))
 }
 
 fn datetime_ms(o: &Obj, name: &str) -> Result<Option<i64>, OpError> {
@@ -1326,6 +1411,32 @@ impl<S: Store> Graph<S> {
         Ok(())
     }
 
+    /// The `target` of a citation or update item: `{"<kind>": ref}`, or an ID or batch
+    /// reference alone, which already says its kind ([OP-WRITE-11]).
+    fn target_ref<'a>(
+        refs: &Refs,
+        o: &'a Obj,
+        kinds: &[ObjectKind],
+    ) -> Result<(ObjectKind, &'a Json), OpError> {
+        let v = get(o, "target").ok_or_else(|| missing("target"))?;
+        let found = match v {
+            // An undefined batch reference gets its own error from `resolve_ref`.
+            Json::String(s) if s.starts_with('@') => {
+                Some((refs.get(s).map_or(kinds[0], |r| r.0), v))
+            }
+            Json::String(s) => Some((ObjectId::decode(s)?.kind, v)),
+            Json::Object(t) => kinds.iter().find_map(|k| get(t, k.name()).map(|v| (*k, v))),
+            _ => None,
+        };
+        found.filter(|(k, _)| kinds.contains(k)).ok_or_else(|| {
+            let forms: Vec<String> = kinds
+                .iter()
+                .map(|k| format!("{{\"{}\": ref}}", k.name()))
+                .collect();
+            invalid("target", &format!("an ID or {}", forms.join(" or ")))
+        })
+    }
+
     // ---- citations ----------------------------------------------------------------------------
 
     fn write_citation_item(
@@ -1334,13 +1445,10 @@ impl<S: Store> Graph<S> {
         ctx: &mut Ctx,
         o: &Obj,
     ) -> Result<(Outcome, ObjectKind, i64), OpError> {
-        let target = as_obj(get(o, "target").ok_or_else(|| missing("target"))?, "target")?;
-        let (tk, tv) = if let Some(v) = get(target, "node") {
-            (TargetKind::Node, v)
-        } else if let Some(v) = get(target, "link") {
-            (TargetKind::Link, v)
-        } else {
-            return Err(invalid("target", "{\"node\": ref} or {\"link\": ref}"));
+        let (kind, tv) = Self::target_ref(&ctx.refs, o, &[ObjectKind::Node, ObjectKind::Link])?;
+        let tk = match kind {
+            ObjectKind::Link => TargetKind::Link,
+            _ => TargetKind::Node,
         };
         let tidx = self.resolve_ref(&ctx.refs, tv, tk.object_kind())?;
         let (outcome, idx) = self.write_cite(b, ctx, &Json::Object(o.clone()), tk, tidx)?;
@@ -1469,16 +1577,17 @@ impl<S: Store> Graph<S> {
         ctx: &mut Ctx,
         o: &Obj,
     ) -> Result<(Outcome, ObjectKind, i64), OpError> {
-        let target = as_obj(get(o, "target").ok_or_else(|| missing("target"))?, "target")?;
-        let (kind, v) = ["node", "link", "evidence", "citation"]
-            .into_iter()
-            .find_map(|k| get(target, k).map(|v| (ObjectKind::from_name(k).expect("kind"), v)))
-            .ok_or_else(|| {
-                invalid(
-                    "target",
-                    "{\"node\"|\"link\"|\"evidence\"|\"citation\": ref}",
-                )
-            })?;
+        let (kind, v) = Self::target_ref(
+            &ctx.refs,
+            o,
+            &[
+                ObjectKind::Node,
+                ObjectKind::Link,
+                ObjectKind::Evidence,
+                ObjectKind::Citation,
+            ],
+        )?;
+        check_update_fields(o, kind)?;
         let idx = self.resolve_ref(&ctx.refs, v, kind)?;
         let before = self.state.get(kind, idx).expect("resolved");
         let id = id_string(kind, idx);
@@ -1610,11 +1719,12 @@ impl<S: Store> Graph<S> {
             .transpose()
     }
 
-    /// `set` and `unset` of an update item.
+    /// `set` (or `props`, the same under the name items use) and `unset` of an update item.
     fn prop_changes(&self, o: &Obj) -> Result<Vec<(String, Parsed)>, OpError> {
-        let mut changes = match get(o, "set") {
-            Some(v) => self.parse_props(v)?,
-            None => Vec::new(),
+        let mut changes = match (get(o, "set"), get(o, "props")) {
+            (Some(_), Some(_)) => return Err(invalid("props", "left out when `set` is given")),
+            (Some(v), None) | (None, Some(v)) => self.parse_props(v)?,
+            (None, None) => Vec::new(),
         };
         for k in str_list(o, "unset")? {
             let key = self

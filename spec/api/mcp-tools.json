@@ -67,11 +67,11 @@
       "name": "write",
       "description": "One atomic, idempotent batch: evidence, nodes, links, citations and updates. Give each item a `ref` (\"@x\") to refer to it within the batch; facts cite evidence with `cite: [\"@src\"]`. Matching nodes are reused, not duplicated.",
       "inputSchema": { "type": "object", "properties": {
-        "evidence": { "type": "array", "items": { "type": "object" }, "description": "{ref, kind: text|url|file|image|document|observation|…, content, uri, title, parent, source_date, author, …}" },
+        "evidence": { "type": "array", "items": { "type": "object" }, "description": "{ref, kind: text|url|file|image|document|observation|…, content (the text itself), uri, title, parent, source_date: \"2024-03-02\", author, …}. Needs content or uri." },
         "nodes": { "type": "array", "items": { "type": "object" }, "description": "{ref, type, name, aliases, labels, summary, props, key, create_new, cite}" },
-        "links": { "type": "array", "items": { "type": "object" }, "description": "{ref, type, from, to, directed, props, valid_from, valid_to, cite}" },
-        "citations": { "type": "array", "items": { "type": "object" }, "description": "{evidence, target, prop, role: supports|contradicts|mentions|derived_from, confidence, quote}" },
-        "updates": { "type": "array", "items": { "type": "object" }, "description": "{target: {node|link|evidence|citation: ref}, if_version, changes…}" },
+        "links": { "type": "array", "items": { "type": "object" }, "description": "{ref, type, from, to, directed, props, valid_from: \"1990\", valid_to, cite}" },
+        "citations": { "type": "array", "items": { "type": "object" }, "description": "{evidence, target: \"n_3kq\", prop, role: supports|contradicts|mentions|derived_from, confidence, quote}" },
+        "updates": { "type": "array", "items": { "type": "object" }, "description": "{target: \"n_3kq\", if_version, and the changes directly in the item. Node: set {prop: value, null removes}, unset [keys], rename, summary, add_aliases, remove_aliases, add_labels, remove_labels, cite. Link: set, unset, valid_from, valid_to, cite. Evidence: title, source_date, author, …. Citation: confidence, quote, note}" },
         "options": { "type": "object", "description": "{on_conflict: keep|overwrite|error, dry_run}" }
       } }
     },
@@ -121,7 +121,7 @@
     },
     {
       "name": "find",
-      "description": "Structured query without a query language: filter by field conditions, group by expressions, aggregate (count, count_distinct, sum, avg, min, max, median), sort and page. Fields: id, type, name, status, prop:<key>, degree(TYPE), dates with .year/.decade, …",
+      "description": "Structured query without a query language: filter by field conditions, group by expressions, aggregate (count, count_distinct, sum, avg, min, max, median), sort and page. Fields: id, type, name, status, prop:<key>, degree(TYPE), dates with .year/.decade, … (not summary or aliases: use get).",
       "inputSchema": { "type": "object", "required": ["target"], "properties": {
         "target": { "enum": ["nodes", "links", "evidence", "citations"] },
         "where": { "type": "object", "description": "{field, op, value} or {all|any: [...]}, {not: …}, {linked: {link_type, direction, node}}. Ops: eq ne lt lte gt gte between in not_in exists missing contains starts_with." },

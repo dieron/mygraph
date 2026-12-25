@@ -29,7 +29,7 @@ Needs `kind` and at least one of `content`, `uri`, `blob`, `blob_base64`.
 | `uri` | Absolute URI of the source |
 | `parent` | Evidence reference: this is a fragment of the parent (e.g. a quote of a page) |
 | `title`, `author`, `publisher`, `language` (BCP 47), `license` | Descriptive fields |
-| `source_date` | When the source was published/written (`{"$date": …}`) |
+| `source_date` | When the source was published/written (`"2024-03-02"` or `{"$date": …}`) |
 | `source_version`, `supersedes` | Versions of a changing source; `supersedes` = the older evidence |
 | `locator` | Where in the parent: `{"page": 3}`, `{"char_start": 120, "char_end": 410}`, `{"timestamp_ms": 61000}` |
 | `reliability` | 0–1, your judgement of the source |
@@ -68,7 +68,7 @@ Needs `type`, `from`, `to` when created.
 | `from`, `to` | Node references (often `@ref`s) |
 | `directed` | Default `true`; `false` for symmetric relations (order of from/to then means nothing) |
 | `props` | Property map |
-| `valid_from`, `valid_to` | Period when the relation held (`{"$date": "1990"}`) |
+| `valid_from`, `valid_to` | Period when the relation held (`"1990"` or `{"$date": "1990"}`) |
 | `multi` | `true` creates a parallel link even if one with the same type/endpoints exists |
 | `cite`, `key`, `id` | As for nodes |
 
@@ -82,8 +82,8 @@ single properties:
   "confidence": 0.6, "quote": "born in 1816", "note": "conflicts with the parish record" }
 ```
 
-`role`: `supports` (default), `contradicts`, `mentions` (the source talks about it without
-asserting it), `derived_from` (computed or inferred from it). A fact counts as supported when it has
+`target` is `{"node": ref}`, `{"link": ref}` or just an ID (`"n_1"`). `role`: `supports`
+(default), `contradicts`, `mentions` (the source talks about it without asserting it), `derived_from` (computed or inferred from it). A fact counts as supported when it has
 an active non-`contradicts` citation whose evidence is active. `prop` ties the citation to one
 property instead of the whole object.
 
@@ -100,6 +100,9 @@ property instead of the whole object.
   { "target": {"citation": "c_7"}, "confidence": 0.5 }
 ] }
 ```
+
+The changes go directly in the item, not inside `changes`; a field the target does not have fails
+with `write.invalid_field`. `target` may be just an ID (`"n_1"`), and `props` means the same as `set`.
 
 Updates overwrite (they ignore `on_conflict`). `rename` keeps the old name as an alias unless
 `keep_old_name_as_alias: false`. `set` with `null` removes a property. `if_version` makes the update
@@ -131,6 +134,8 @@ as an alias).
 | datetime | `{"$datetime": "2024-03-02T10:00:00Z"}` (offset required) |
 | list | `["a", "b"]` — all elements of one kind, no nesting, no nulls |
 | remove (in `set`) | `null` |
+
+A plain string in `props` or `set` stays a string, also when it looks like a date: use `$date`.
 
 Objects are not property values: model structure as nodes and links. Use one unit per key and put
 it in the key name when it matters (`height_m`, `revenue_usd`).

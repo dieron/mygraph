@@ -1303,3 +1303,133 @@ fn traversal_link_type_filter_follows_writes_retractions_and_reopen() {
         ["n_3", "n_1", "n_4"]
     );
 }
+
+/// [OP-WRITE-10]: dates agents send as plain strings.
+#[test]
+fn date_fields_take_plain_strings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = new_graph(dir.path(), Policies::default());
+    let mut batch = ada_batch();
+    batch["evidence"][0]["source_date"] = json!("2024-03-02");
+    batch["evidence"][1]["captured_at"] = json!("2024-03-02T10:00:00Z");
+    batch["links"][0]["valid_from"] = json!("1833");
+    batch["nodes"][0]["props"]["seen"] = json!("2024-03-02");
+    g.write(ACTOR, &batch, T).unwrap();
+    let e = &g.get(&json!({ "refs": ["e_1"] })).unwrap()["items"][0];
+    assert_eq!(e["source_date"], json!({ "$date": "2024-03-02" }));
+    let l = &g.get(&json!({ "refs": ["l_1"] })).unwrap()["items"][0];
+    assert_eq!(l["valid_from"], json!({ "$date": "1833" }));
+    // A property stays the string it was given as.
+    assert_eq!(g.node_props_json(1).unwrap()["seen"], "2024-03-02");
+
+    // The wrapped form names the same source: nothing new, no conflict.
+    batch["evidence"][0]["source_date"] = json!({ "$date": "2024-03-02" });
+    let r = g.write(ACTOR, &batch, T + 1).unwrap();
+    assert_eq!(r["batch"], Json::Null);
+    assert_eq!(r["warnings"], json!([]));
+
+    for bad in [json!("March 2024"), json!(2024), json!("")] {
+        let mut b = ada_batch();
+        b["evidence"][0]["source_date"] = bad;
+        let e = g.write(ACTOR, &b, T).unwrap_err();
+        assert_eq!(e.reason.0, "write.invalid_field");
+    }
+    let e = g
+        .write(
+            ACTOR,
+            &json!({ "evidence": [{ "kind": "text", "content": "x", "captured_at": "2024-03-02" }] }),
+            T,
+        )
+        .unwrap_err();
+    assert_eq!(e.reason.0, "write.invalid_field");
+}
+
+/// [OP-WRITE-11]: an ID or a batch reference alone says its kind.
+#[test]
+fn targets_take_plain_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = new_graph(dir.path(), Policies::default());
+    g.write(ACTOR, &ada_batch(), T).unwrap();
+    let r = g
+        .write(
+            ACTOR,
+            &json!({
+                "evidence": [{ "ref": "@s", "kind": "observation", "content": "checked" }],
+                "nodes": [{ "ref": "@ada", "id": "n_1" }],
+                "citations": [
+                    { "evidence": "@s", "target": "@ada", "role": "supports" },
+                    { "evidence": "@s", "target": "l_1" }
+                ],
+                "updates": [
+                    { "target": "n_2", "summary": "Engineer" },
+                    { "target": "e_1", "title": "Ada, a life" }
+                ]
+            }),
+            T,
+        )
+        .unwrap();
+    assert_eq!(r["counts"]["created"]["citation"], 2);
+    assert_eq!(r["counts"]["updated"], json!({ "node": 1, "evidence": 1 }));
+
+    let mut fail = |section: &str, target: Json| {
+        let item = json!({ "evidence": "e_1", "target": target });
+        g.write(ACTOR, &json!({ section: [item] }), T)
+            .unwrap_err()
+            .reason
+            .0
+    };
+    assert_eq!(fail("citations", json!("e_2")), "write.invalid_field");
+    assert_eq!(fail("citations", json!(["n_1"])), "write.invalid_field");
+    assert_eq!(fail("citations", json!("@nope")), "ref.undefined");
+    assert_eq!(fail("citations", json!("Ada")), "id.malformed");
+}
+
+/// [OP-WRITE-12]: an update applies everything it was given, or fails.
+#[test]
+fn updates_do_not_drop_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = new_graph(dir.path(), Policies::default());
+    g.write(ACTOR, &ada_batch(), T).unwrap();
+    let update = |item: Json| json!({ "updates": [item] });
+    g.write(
+        ACTOR,
+        &update(
+            json!({ "target": { "node": "n_1" }, "props": { "status": "done" }, "summary": "S" }),
+        ),
+        T,
+    )
+    .unwrap();
+    assert_eq!(g.node_props_json(1).unwrap()["status"], "done");
+
+    for (item, field) in [
+        (
+            json!({ "target": "n_1", "changes": { "props": { "status": "open" } } }),
+            "changes",
+        ),
+        (
+            json!({ "target": "n_1", "summary": "T", "set_props": { "a": 1 } }),
+            "set_props",
+        ),
+        (json!({ "target": "n_1", "name": "Ada King" }), "name"),
+        (json!({ "target": "l_1", "summary": "x" }), "summary"),
+        (json!({ "target": "c_1", "role": "mentions" }), "role"),
+        (
+            json!({ "target": "n_1", "set": { "a": 1 }, "props": { "b": 1 } }),
+            "props",
+        ),
+    ] {
+        let e = g.write(ACTOR, &update(item), T).unwrap_err();
+        assert_eq!(e.reason.0, "write.invalid_field");
+        assert_eq!(e.details["field"], field);
+    }
+    let n = &g.get(&json!({ "refs": ["n_1"] })).unwrap()["items"][0];
+    assert_eq!(n["summary"], "S");
+    let e = g
+        .write(
+            ACTOR,
+            &update(json!({ "target": "e_1", "content": "y" })),
+            T,
+        )
+        .unwrap_err();
+    assert_eq!(e.reason.0, "evidence.immutable_field");
+}
