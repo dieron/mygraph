@@ -61,6 +61,8 @@ fn server_with(edit: impl FnOnce(&mut Config)) -> Server {
     let mut config = Config {
         data_dir: dir.path().to_owned(),
         preload: false,
+        // A graph may load slowly on a busy machine; the tests are not about that wait.
+        warmup_wait_ms: 60_000,
         keys: vec![
             key(WRITER, "agent-a", Role::AgentWrite, &[]),
             key(READER, "agent-r", Role::AgentRead, &[]),

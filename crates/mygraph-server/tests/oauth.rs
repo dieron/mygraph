@@ -62,6 +62,8 @@ fn config(dir: &std::path::Path, keys: Vec<KeyConfig>) -> Config {
     let mut c = Config {
         data_dir: dir.to_owned(),
         preload: false,
+        // A graph may load slowly on a busy machine; the tests are not about that wait.
+        warmup_wait_ms: 60_000,
         keys,
         ..Config::default()
     };
@@ -522,6 +524,8 @@ async fn oauth_is_off_without_a_public_url() {
     let c = Config {
         data_dir: dir.path().to_owned(),
         preload: false,
+        // A graph may load slowly on a busy machine; the tests are not about that wait.
+        warmup_wait_ms: 60_000,
         keys: vec![key(AGENT, "agent-a", Role::AgentWrite)],
         ..Config::default()
     };
@@ -648,6 +652,8 @@ fn the_public_listener_runs_beside_the_main_one() {
     let mut c = Config {
         data_dir: dir.path().to_owned(),
         preload: false,
+        // A graph may load slowly on a busy machine; the tests are not about that wait.
+        warmup_wait_ms: 60_000,
         keys: vec![key(AGENT, "agent-a", Role::AgentWrite)],
         ..Config::default()
     };

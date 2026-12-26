@@ -34,6 +34,8 @@ fn serves_https_with_the_configured_certificate() {
     let (other, _) = certificate(dir.path(), "other", &["localhost"]);
     let mut config = Config {
         data_dir: dir.path().join("data"),
+        // A graph may load slowly on a busy machine; the tests are not about that wait.
+        warmup_wait_ms: 60_000,
         tls: TlsConfig {
             cert: Some(cert.clone()),
             key: Some(key),

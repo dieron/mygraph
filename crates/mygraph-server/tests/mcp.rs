@@ -13,6 +13,8 @@ fn app(dir: &std::path::Path) -> axum::Router {
     let config = Config {
         data_dir: dir.to_owned(),
         preload: false,
+        // A graph may load slowly on a busy machine; the tests are not about that wait.
+        warmup_wait_ms: 60_000,
         default_graph: "research".into(),
         keys: vec![KeyConfig {
             key: Some("k".into()),
